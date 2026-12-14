@@ -32,7 +32,7 @@
 ./mystable-server serve --codex-bin /opt/homebrew/bin/codex
 ```
 
-以上命令默认只监听本机。跨设备使用时，在受信任的私网内通过 `--listen` 和 `--https` 指定客户端可访问的地址，默认端口分别为 UDP 19420 和 TCP 19421。完整参数见 `./mystable-server help serve`。
+以上命令默认只监听本机。跨设备使用时，在受信任的私网内通过 `--listen` 和 `--https` 指定客户端可访问的地址，默认端口分别为 UDP 19420 和 TCP 19421。完整参数见 `./mystable-server serve --help`。
 
 在服务端另开终端生成邀请，并通过可信渠道交给使用者。
 
