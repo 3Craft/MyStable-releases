@@ -11,6 +11,16 @@ download() {
         --max-time 300 --retry 3 -o "$2" "$1"
 }
 
+# Keep the manifest and its signature for ms update. macOS has no tool that
+# can check Ed25519, so ms verifies them and passes the manifest back in.
+save_manifest() {
+    local status=0
+    cp "$stage/checksums.txt" "$save/checksums.txt"
+    download "$1/checksums.txt.sig" "$save/checksums.txt.sig" || status=$?
+    # HTTP errors mean no signature was published. ms decides what that allows.
+    (( status == 0 || status == 22 )) || fail '签名下载失败。'
+}
+
 # Read the tag from the matching checksum so a concurrent release cannot
 # change the version we download. No GitHub token, jq or Go required.
 fetch_release() {
@@ -18,7 +28,11 @@ fetch_release() {
     local asset digest actual member
     local manifest=latest/download
     if [[ -n "$pinned" ]]; then manifest="download/$pinned"; fi
-    download "$base/$manifest/checksums.txt" "$stage/checksums.txt"
+    if [[ -n "$verified" ]]; then
+        cp "$verified" "$stage/checksums.txt"
+    else
+        download "$base/$manifest/checksums.txt" "$stage/checksums.txt"
+    fi
     asset=$(awk -v platform="$platform" '
         NF == 2 && $2 ~ ("^mystable-v[0-9]+[.][0-9]+[.][0-9]+-" platform "[.]tar[.]gz$") {print $2}
     ' "$stage/checksums.txt")
@@ -28,7 +42,11 @@ fetch_release() {
     version=${asset#mystable-}
     version=${version%%-*}
     [[ -z "$pinned" || "$version" == "$pinned" ]] || fail '校验清单和指定版本不匹配。'
-    if (( check )); then printf '%s\n' "$version"; return 0; fi
+    if (( check )); then
+        [[ -z "$save" ]] || save_manifest "$base/download/$version"
+        printf '%s\n' "$version"
+        return 0
+    fi
     printf '下载 MyStable %s (%s)\n' "$version" "$platform"
     download "$base/download/$version/$asset" "$stage/release.tar.gz"
     if command -v sha256sum >/dev/null; then
@@ -231,6 +249,7 @@ setup_server() {
 main() {
     local os arch platform bin root version existing arg
     local check=0 rollback=0 pinned=''
+    local save='' verified=''
     local setup=1 path=1 file_key=0 no_wait=0 host='' fingerprint='' profile='' https=''
     while (( $# )); do
         case "$1" in
@@ -240,11 +259,13 @@ main() {
             --rollback) rollback=1; path=0; setup=0 ;;
             --no-wait) no_wait=1 ;;
             --file-key) file_key=1 ;;
-            --server|--fingerprint|--profile|--http|--version)
+            --server|--fingerprint|--profile|--http|--version|--save-manifest|--manifest)
                 [[ -n "${2:-}" && "$2" != -* ]] || fail "$1 需要参数"
                 case "$1" in
                     --server) host=$2 ;;
                     --version) pinned=$2 ;;
+                    --save-manifest) save=$2 ;;
+                    --manifest) verified=$2 ;;
                     --fingerprint) fingerprint=$2 ;;
                     --profile) profile=$2 ;;
                     --http) https=$2 ;;
@@ -257,6 +278,7 @@ main() {
     done
     [[ -z "$pinned" || "$pinned" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail '需要稳定版本号，例如 v0.2.1。'
     if (( rollback )) && [[ -n "$pinned" || "$check" == 1 ]]; then fail '回滚不能指定版本或检查更新。'; fi
+    if [[ -n "$save" && "$check" == 0 ]] || [[ -n "$verified" && -z "$pinned" ]]; then fail '清单参数仅供 ms update 使用。'; fi
     [[ -z "$host" || "$setup" == 1 ]] || fail '--server 与 --no-setup 不能同时使用。'
     [[ "$HOME" == /* && "$HOME" != / && "$HOME" != *:* ]] || fail '请检查 HOME。'
     case "$(uname -s)" in Darwin) os=darwin ;; Linux) os=linux ;; *) fail '仅支持 macOS 和 Linux。' ;; esac
@@ -271,6 +293,9 @@ main() {
         return
     fi
     mkdir -p "$root" "$bin"
+    # A killed installer cannot remove its staging folder. Another one may
+    # still be working in a recent folder, so only clear those a day old.
+    find "$root" -maxdepth 1 -type d -name '.install.????????' -mmin +1440 -exec rm -rf -- {} + || true
     stage=$(mktemp -d "$root/.install.XXXXXXXX")
     trap 'rm -rf -- "$stage"' EXIT
     install_client
